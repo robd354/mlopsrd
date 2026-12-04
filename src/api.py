@@ -1,14 +1,27 @@
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import mlflow.sklearn
 import numpy as np
-from fastapi import FastAPI
+import yaml
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-MLFLOW_URI = "http://127.0.0.1:5000"
-NAZWA_MODELU = "klasyfikator-nowotworow"
-ALIAS_MODELU = "champion"
-LICZBA_CECH = 30
+from src import db
+
+SCIEZKA_KONFIGURACJI = Path(__file__).resolve().parent.parent / "config.yaml"
+
+with open(SCIEZKA_KONFIGURACJI, encoding="utf-8") as plik:
+    KONFIGURACJA = yaml.safe_load(plik)
+
+MLFLOW_URI = os.getenv(
+    "MLFLOW_URI",
+    KONFIGURACJA["mlflow"]["tracking_uri"],
+)
+NAZWA_MODELU = KONFIGURACJA["model"]["nazwa"]
+ALIAS_MODELU = KONFIGURACJA["model"]["alias"]
+LICZBA_CECH = KONFIGURACJA["model"]["liczba_cech"]
 
 
 class ZadaniePredykcji(BaseModel):
@@ -36,6 +49,16 @@ async def lifespan(app: FastAPI):
     app.state.model = mlflow.sklearn.load_model(
         f"models:/{NAZWA_MODELU}@{ALIAS_MODELU}"
     )
+
+    app.state.db_dsn = db.pobierz_dsn()
+    if app.state.db_dsn:
+        db.inicjalizuj_baze(app.state.db_dsn)
+    else:
+        print(
+            "Ostrzezenie: brak DATABASE_URL, "
+            "historia predykcji nie bedzie zapisywana"
+        )
+
     yield
     app.state.model = None
 
@@ -54,22 +77,27 @@ def health():
     return {"status": "ok", "model_zaladowany": model_zaladowany}
 
 
-# @app.post("/predict", response_model=OdpowiedzPredykcji)
-# def predict(zadanie: ZadaniePredykcji):
-#     obserwacja = np.array(zadanie.cechy).reshape(1, -1)
-#     klasa = int(app.state.model.predict(obserwacja)[0])
-#     prawdopodobienstwa = app.state.model.predict_proba(obserwacja)[0]
-#     return OdpowiedzPredykcji(
-#         klasa=klasa,
-#         prawdopodobienstwo=float(prawdopodobienstwa[klasa]),
-#     )
-
 @app.post("/predict", response_model=OdpowiedzPredykcji)
 def predict(zadanie: ZadaniePredykcji):
     obserwacja = np.array(zadanie.cechy).reshape(1, -1)
     klasa = int(app.state.model.predict(obserwacja)[0])
     prawdopodobienstwa = app.state.model.predict_proba(obserwacja)[0]
+
+    if app.state.db_dsn:
+        db.zapisz_predykcje(app.state.db_dsn, zadanie.cechy, klasa)
+
     return OdpowiedzPredykcji(
         klasa=klasa,
         prawdopodobienstwo=float(prawdopodobienstwa[klasa]),
-)
+    )
+
+
+@app.get("/history")
+def historia(limit: int = 10):
+    """Zwraca ostatnie predykcje zapisane w bazie danych."""
+    if not app.state.db_dsn:
+        raise HTTPException(
+            status_code=503,
+            detail="Baza danych nie jest skonfigurowana",
+        )
+    return {"rekordy": db.pobierz_historie(app.state.db_dsn, limit)}
