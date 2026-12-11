@@ -1,0 +1,25 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Docker image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Pobranie kodu repozytorium
+        uses: actions/checkout@v4
+
+      - name: Budowanie obrazu Docker
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          tags: mlops:latest
