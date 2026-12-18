@@ -1,0 +1,5 @@
+-r requirements-api.txt
+ruff==0.17.3
+pytest==9.2.0
+optuna==5.0.0
+optuna-integration==5.0.0
